@@ -2,11 +2,13 @@
 
 A small crash-safe key-value store in Go. The design follows Bitcask: an append-only log on disk, an in-memory hash index, and compaction when the log gets stale.
 
-The `flint` command still only prints help. The on-disk record format lives in `internal/record`.
+The `flint` command still only prints help. The record format lives in `internal/record`. The store API lives in `internal/store`.
 
 ## Bitcask
 
-A write never edits an old record in place. `Put` appends one record to the end of a data file and updates a hash map in memory. The map stores the key and the file offset of the latest record for that key. `Get` looks up the offset and reads that one record. Old copies of a key stay in the file until compaction.
+A write never edits an old record in place. `Put` appends one record to the end of a data file and updates a hash map in memory. The map stores the file, offset, and size of the latest record for that key. `Get` looks up that location and reads that one record. Old copies of a key stay in the file until compaction.
+
+Opening a directory replays the log into a new map. Later sets override earlier ones, and a delete removes the key, so the map matches the log. A torn tail left by a crash is truncated. A bad checksum fails the open.
 
 A delete is also an append: a tombstone record. The index drops the key, and later reads miss.
 
@@ -41,6 +43,42 @@ A record is a small length-prefixed blob. Multi-byte integers are big-endian. Th
 | 9 | 4 | value length |
 | 13 | key length | key |
 | 13 + key length | value length | value |
+
+## Usage
+
+`Open` replays the log and rebuilds the index. `Get` returns `store.ErrNotFound` when the key is absent. An empty key is rejected.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"flint-kv/internal/store"
+)
+
+func main() {
+	db, err := store.Open("/tmp/flint-db")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Put([]byte("name"), []byte("ada")); err != nil {
+		log.Fatal(err)
+	}
+	val, err := db.Get([]byte("name"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(string(val))
+
+	if err := db.Delete([]byte("name")); err != nil {
+		log.Fatal(err)
+	}
+}
+```
 
 ## Build locally
 

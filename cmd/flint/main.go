@@ -1,5 +1,5 @@
 // Command flint is the command-line tool for the flint-kv store.
-// The store is not built yet, so this binary only prints help.
+// It only prints help. Programs open a database with internal/store.
 package main
 
 import (
@@ -12,7 +12,7 @@ const usage = `flint is a small crash-safe key-value store.
 Usage:
   flint --help
 
-The database is not implemented yet.
+This command does not open a database yet.
 `
 
 func main() {
