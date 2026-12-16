@@ -1,0 +1,6 @@
+# two sets, then 8 bytes that are not a record
+size 33
+records 2
+tail 8
+x=yes
+y=ok

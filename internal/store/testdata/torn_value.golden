@@ -1,0 +1,7 @@
+# two sets, then a record cut halfway through its value
+size 41
+records 2
+tail 26
+k=hello
+other=stay
+-extra

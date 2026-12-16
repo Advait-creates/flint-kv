@@ -8,7 +8,7 @@ The `flint` command still only prints help. The record format lives in `internal
 
 A write never edits an old record in place. `Put` appends one record to the end of a data file and updates a hash map in memory. The map stores the file, offset, and size of the latest record for that key. `Get` looks up that location and reads that one record. Old copies of a key stay in the file until compaction.
 
-Opening a directory replays the log into a new map. Later sets override earlier ones, and a delete removes the key, so the map matches the log. A torn tail left by a crash is truncated. A bad checksum fails the open.
+Opening a directory replays the log into a new map. Later sets override earlier ones, and a delete removes the key, so the map matches the log. A torn tail left by a crash is truncated. A bad checksum fails the open. See Durability for when a finished record is on disk.
 
 A delete is also an append: a tombstone record. The index drops the key, and later reads miss.
 
@@ -43,6 +43,20 @@ A record is a small length-prefixed blob. Multi-byte integers are big-endian. Th
 | 9 | 4 | value length |
 | 13 | key length | key |
 | 13 + key length | value length | value |
+
+## Durability
+
+`Open` syncs the data file after every `Put` and `Delete`. When the call returns, that record is on stable storage. `Close` syncs again.
+
+`OpenOptions` with `FsyncOnWrite` set to false skips the per-write sync. The bytes stay in the operating system cache until `Close`, which still syncs. That batches many writes into one flush at shutdown. A crash before `Close` can lose that unsynced tail, including records that were written in full. A zero `Options` value selects this mode. `Open` sets `FsyncOnWrite`.
+
+```go
+db, err := store.OpenOptions("/tmp/flint-db", store.Options{FsyncOnWrite: false})
+```
+
+A crash can also stop halfway through a record. The file then ends in a short tail. The next `Open` gets `record.ErrTornRecord` for that tail, truncates it, and replays every complete record in front of it. Those truncated bytes are dropped. A `Put` after recovery appends at the new end, and that write is still there after another close and open.
+
+A full record with a bad checksum is a different failure. `Open` returns the checksum error and leaves the file as it is.
 
 ## Usage
 

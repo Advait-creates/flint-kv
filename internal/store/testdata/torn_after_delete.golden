@@ -1,0 +1,8 @@
+# a tombstone, a later set, then a record cut in its value
+size 59
+records 4
+tail 19
+b=2
+c=3
+-a
+-d

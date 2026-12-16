@@ -6,7 +6,8 @@
 // the index. Get reads that one record back.
 //
 // A later set replaces an earlier one. A delete removes the key. Closing
-// and opening the directory rebuilds the same index from the log.
+// and opening the directory rebuilds the same index from the log. Open
+// syncs every write. OpenOptions can leave that sync until Close.
 package store
 
 import (
@@ -48,6 +49,16 @@ var (
 	ErrLocked = errors.New("store: directory already open")
 )
 
+// Options is the durability choice for OpenOptions.
+// A zero Options leaves per-write sync off. Open sets FsyncOnWrite.
+type Options struct {
+	// FsyncOnWrite syncs the data file after every Put and Delete.
+	// Close syncs even when this is false, so a clean shutdown still
+	// flushes the log. A crash before that sync can lose the unsynced
+	// tail. The next open drops a torn last record in either mode.
+	FsyncOnWrite bool
+}
+
 // indexEntry is the location of the latest record for one key.
 type indexEntry struct {
 	file   uint32
@@ -63,20 +74,28 @@ type dataFile struct {
 
 // DB is an open database. Methods are safe for concurrent use.
 type DB struct {
-	mu       sync.Mutex
-	dir      string
-	index    map[string]indexEntry
-	activeID uint32
-	active   *os.File
-	readers  map[uint32]*os.File
-	lock     *os.File
-	closed   bool
+	mu           sync.Mutex
+	dir          string
+	index        map[string]indexEntry
+	activeID     uint32
+	active       *os.File
+	readers      map[uint32]*os.File
+	lock         *os.File
+	closed       bool
+	fsyncOnWrite bool
 }
 
 // Open opens the database in dir, creating the directory if needed.
 // It replays every data file to rebuild the index. A torn tail left by
 // a crash is truncated. A checksum failure is returned as-is.
+//
+// Each Put and Delete syncs the data file. Use OpenOptions to turn that off.
 func Open(dir string) (*DB, error) {
+	return OpenOptions(dir, Options{FsyncOnWrite: true})
+}
+
+// OpenOptions is Open with an explicit sync choice.
+func OpenOptions(dir string, opts Options) (*DB, error) {
 	if dir == "" {
 		return nil, errors.New("store: empty path")
 	}
@@ -90,10 +109,11 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	db := &DB{
-		dir:     dir,
-		index:   make(map[string]indexEntry),
-		readers: make(map[uint32]*os.File),
-		lock:    lock,
+		dir:          dir,
+		index:        make(map[string]indexEntry),
+		readers:      make(map[uint32]*os.File),
+		lock:         lock,
+		fsyncOnWrite: opts.FsyncOnWrite,
 	}
 
 	files, err := listDataFiles(dir)
@@ -329,7 +349,7 @@ func (db *DB) append(rec record.Record) (int64, int64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	offset, err := record.Append(db.active, rec, true)
+	offset, err := record.Append(db.active, rec, db.fsyncOnWrite)
 	if err != nil {
 		if terr := db.active.Truncate(before); terr != nil {
 			return 0, 0, errors.Join(err, terr)
