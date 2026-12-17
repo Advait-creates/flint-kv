@@ -5,6 +5,11 @@
 // size of its latest record. Put and Delete append one record and update
 // the index. Get reads that one record back.
 //
+// Compact rewrites live keys into a new data file and drops overwritten
+// values and tombstones. It writes a hint file so the next Open can rebuild
+// the index without scanning every record. A missing or broken hint is
+// ignored and the data file is scanned instead.
+//
 // A later set replaces an earlier one. A delete removes the key. Closing
 // and opening the directory rebuilds the same index from the log. Open
 // syncs every write. OpenOptions can leave that sync until Close.
@@ -30,8 +35,9 @@ const (
 	lockFile = "LOCK"
 
 	// Data files are named 000001.data, 000002.data, and so on.
-	// This milestone writes a single active file. The index still records
-	// the file id so a later file can override an earlier one on replay.
+	// Compact writes the next id and then removes the older files.
+	// The index records the file id so a later file overrides an earlier
+	// one when a crash leaves both on disk.
 	dataFileWidth = 6
 )
 
@@ -114,6 +120,12 @@ func OpenOptions(dir string, opts Options) (*DB, error) {
 		readers:      make(map[uint32]*os.File),
 		lock:         lock,
 		fsyncOnWrite: opts.FsyncOnWrite,
+	}
+	// A crash mid-compaction can leave a temp file next to the real log.
+	// It is not a data file. Drop it so the directory does not fill up.
+	if err := removeCompactTemps(dir); err != nil {
+		db.Close()
+		return nil, err
 	}
 
 	files, err := listDataFiles(dir)
@@ -214,7 +226,7 @@ func (db *DB) Delete(key []byte) error {
 }
 
 // Close flushes and closes the database.
-// Further Put, Get, and Delete calls return ErrClosed.
+// Further Put, Get, Delete, and Compact calls return ErrClosed.
 // Close is safe to call more than once.
 func (db *DB) Close() error {
 	db.mu.Lock()
@@ -273,7 +285,7 @@ func (db *DB) replayFile(df dataFile, active bool) error {
 		return err
 	}
 
-	end, err := replay(f, df.id, db.index)
+	end, err := db.buildIndex(f, df.id)
 	if errors.Is(err, record.ErrTornRecord) {
 		// The tail is a partial write from a crash. Drop it so the next
 		// append is not hidden behind bytes Decode will never skip.
@@ -304,15 +316,39 @@ func (db *DB) replayFile(df dataFile, active bool) error {
 	return nil
 }
 
-// replay applies every record in f to index.
+// buildIndex loads the records in f into the index.
+// A valid hint file fills the compacted prefix. Bytes past the length
+// the hint covers are scanned, which is where writes after compaction
+// land. A missing or bad hint scans the whole file.
+// The returned offset is the first byte after the last good record.
+func (db *DB) buildIndex(f *os.File, fileID uint32) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	size := info.Size()
+	entries, covered, herr := readHint(filepath.Join(db.dir, hintFileName(fileID)), size)
+	if herr == nil {
+		for _, e := range entries {
+			db.index[e.key] = indexEntry{file: fileID, offset: e.offset, size: e.size}
+		}
+		if covered == size {
+			return size, nil
+		}
+		return replayFrom(f, fileID, db.index, covered)
+	}
+	return replayFrom(f, fileID, db.index, 0)
+}
+
+// replayFrom applies records in f to index, starting at start.
 // It returns the offset just past the last good record.
 // On a torn tail the error is record.ErrTornRecord and the offset is
 // still the last good byte boundary.
-func replay(f *os.File, fileID uint32, index map[string]indexEntry) (int64, error) {
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return 0, err
+func replayFrom(f *os.File, fileID uint32, index map[string]indexEntry, start int64) (int64, error) {
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return start, err
 	}
-	var offset int64
+	offset := start
 	for {
 		rec, err := record.Decode(f)
 		if errors.Is(err, io.EOF) {
@@ -418,7 +454,11 @@ func listDataFiles(dir string) ([]dataFile, error) {
 }
 
 func parseDataFile(name string) (uint32, bool) {
-	base, ok := strings.CutSuffix(name, ".data")
+	return parseFileID(name, ".data")
+}
+
+func parseFileID(name, suffix string) (uint32, bool) {
+	base, ok := strings.CutSuffix(name, suffix)
 	if !ok || base == "" {
 		return 0, false
 	}

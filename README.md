@@ -14,7 +14,7 @@ A delete is also an append: a tombstone record. The index drops the key, and lat
 
 Each record starts with a CRC32 over the rest of the bytes. If the process dies mid-write, the tail is short of a full record and is rejected; that is not a clean end of file. A bit flip in a finished record fails the checksum. Earlier records are still intact because nothing rewrote them.
 
-Compaction copies the newest live value of each key into a new data file, skips tombstones and overwritten values, then swaps the new file in and rebuilds the index. That keeps the log from growing forever.
+Compaction copies the newest live value of each key into a new data file and skips tombstones and overwritten values. The new file is synced and renamed into place, then the old log is removed. A hint file next to it lets the next open skip a full scan. See Compaction.
 
 ```
                  +---------------------------+
@@ -57,6 +57,31 @@ db, err := store.OpenOptions("/tmp/flint-db", store.Options{FsyncOnWrite: false}
 A crash can also stop halfway through a record. The file then ends in a short tail. The next `Open` gets `record.ErrTornRecord` for that tail, truncates it, and replays every complete record in front of it. Those truncated bytes are dropped. A `Put` after recovery appends at the new end, and that write is still there after another close and open.
 
 A full record with a bad checksum is a different failure. `Open` returns the checksum error and leaves the file as it is.
+
+## Compaction
+
+`Compact` copies the latest value of each live key into a new data file and leaves overwritten values and delete records behind. `Get`, `Put`, and `Delete` still work after it returns.
+
+The new file is written under a temporary name, synced, and renamed to the next id (`000002.data` after `000001.data`). The directory is synced, and only then are the older data files removed. This happens even when `FsyncOnWrite` is off. A crash before the rename leaves the original log. `Open` ignores the temporary file. A crash after the rename leaves a complete data file. If an old file is still beside it, replaying both agrees: the old log still has the deletes, and the new file has the live values.
+
+A hint file (`000002.hint`) is written next to the compacted log. It lists each live key with the offset and size of its record, and a CRC32 over those bytes. It does not store values. The next `Open` rebuilds the index from the hint and scans only records appended after compaction. A missing, short, or checksum-failed hint is ignored and the data file is scanned instead.
+
+| offset | bytes | field |
+| --- | --- | --- |
+| 0 | 4 | magic `FHNT` |
+| 4 | 4 | version (1) |
+| 8 | 8 | data-file bytes this hint covers |
+| 16 | 4 | entry count |
+| 20 |  | entries (key length, offset, record size, key bytes) |
+| end | 4 | crc32 of the preceding bytes |
+
+Integers are big-endian. Calling `Compact` again writes the next data file and a matching hint.
+
+```go
+if err := db.Compact(); err != nil {
+	log.Fatal(err)
+}
+```
 
 ## Usage
 
