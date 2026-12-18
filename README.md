@@ -2,7 +2,7 @@
 
 A small crash-safe key-value store in Go. The design follows Bitcask: an append-only log on disk, an in-memory hash index, and compaction when the log gets stale.
 
-The `flint` command still only prints help. The record format lives in `internal/record`. The store API lives in `internal/store`.
+`flint` reads and writes a database directory. `flint serve` speaks a small line protocol on localhost. The record format lives in `internal/record`. The store API lives in `internal/store`.
 
 ## Bitcask
 
@@ -85,7 +85,7 @@ if err := db.Compact(); err != nil {
 
 ## Usage
 
-`Open` replays the log and rebuilds the index. `Get` returns `store.ErrNotFound` when the key is absent. An empty key is rejected.
+`Open` replays the log and rebuilds the index. `Get` returns `store.ErrNotFound` when the key is absent. An empty key is rejected. `Keys` returns the live keys in sorted order.
 
 ```go
 package main
@@ -117,6 +117,72 @@ func main() {
 		log.Fatal(err)
 	}
 }
+```
+
+## Command line
+
+`flint` opens a database directory, runs one command, and closes it. The directory is created if it is missing. `--dir` is required. A second process cannot open the same directory until the first one exits.
+
+```
+$ flint put --dir ./data name ada
+$ flint put --dir ./data city london
+$ flint get --dir ./data name
+ada
+$ flint list --dir ./data
+city
+name
+$ flint del --dir ./data city
+$ flint get --dir ./data city
+flint: key not found
+$ flint compact --dir ./data
+```
+
+`put` stores the value. `get` prints the value and a newline. `list` prints live keys, one per line, in sorted order. `del` removes a key. Deleting a key that is already absent is not an error. `compact` rewrites the log the same way `DB.Compact` does.
+
+A missing key makes `get` print `flint: key not found` and exit 1. A bad invocation, such as an unknown command or a missing `--dir`, exits 2. Other failures exit 1.
+
+A key that starts with a dash needs `--` before it (`flint get --dir ./data -- -name`), so the flag parser leaves it alone.
+
+## Local server
+
+`flint serve` keeps the directory open and answers a line protocol on TCP. The server is a local dev server, not internet-facing. It has no auth and no TLS. It binds to `127.0.0.1:7379` unless `--addr` is set, and it refuses a listen address that is not a loopback host.
+
+```
+$ flint serve --dir ./data --addr 127.0.0.1:7379
+flint: listening on 127.0.0.1:7379
+```
+
+Each command is one line. Each response is one line. The key is a single word. A value is the rest of the `SET` line and may contain spaces. Blank lines are ignored. Command names are not case-sensitive. A command line longer than 1 MiB is rejected.
+
+| command | response |
+| --- | --- |
+| `SET key value` | `OK` |
+| `GET key` | `VALUE value`, or `NOT_FOUND` |
+| `DEL key` | `OK` |
+| `LIST` | `KEYS key1 key2` in sorted order, or `KEYS` when empty |
+| `COMPACT` | `OK` |
+| `PING` | `PONG` |
+
+A bad command returns `ERR` and a short reason. An empty value comes back as `VALUE` followed by a space. A value that contains a newline cannot fit on one response line, so `GET` returns `ERR` for that key. `DEL` of a missing key is `OK`.
+
+Several clients can be connected at once. The store serializes their commands, so two writes cannot tear a record.
+
+```
+$ nc 127.0.0.1 7379
+SET name ada
+OK
+GET name
+VALUE ada
+GET missing
+NOT_FOUND
+LIST
+KEYS name
+PING
+PONG
+DEL name
+OK
+COMPACT
+OK
 ```
 
 ## Build locally

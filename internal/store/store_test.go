@@ -137,6 +137,41 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestKeys(t *testing.T) {
+	db, _ := openDB(t)
+	keys, err := db.Keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys == nil || len(keys) != 0 {
+		t.Fatalf("empty store: %#v", keys)
+	}
+
+	for _, k := range []string{"b", "a", "c"} {
+		if err := db.Put([]byte(k), []byte(k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Delete([]byte("c")); err != nil {
+		t.Fatal(err)
+	}
+	keys, err = db.Keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || string(keys[0]) != "a" || string(keys[1]) != "b" {
+		t.Fatalf("got %#v", keys)
+	}
+	keys[0][0] = 'Z'
+	keys, err = db.Keys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(keys[0]) != "a" {
+		t.Fatalf("caller mutated the stored key: %q", keys[0])
+	}
+}
+
 func TestNotFound(t *testing.T) {
 	db, _ := openDB(t)
 	_, err := db.Get([]byte("missing"))
@@ -433,6 +468,9 @@ func TestClosed(t *testing.T) {
 	}
 	if err := db.Delete([]byte("k")); !errors.Is(err, ErrClosed) {
 		t.Fatalf("delete: got %v", err)
+	}
+	if _, err := db.Keys(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("keys: got %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("second close: %v", err)
