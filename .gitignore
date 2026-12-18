@@ -1,3 +1,4 @@
 /flint
 *.test
 *.out
+.benchmd-*
