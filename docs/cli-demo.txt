@@ -1,0 +1,37 @@
+Text transcript of a local flint session.
+A screenshot or GIF is not checked in.
+
+Command line
+
+$ flint put --dir ./data name ada
+$ flint put --dir ./data city london
+$ flint get --dir ./data name
+ada
+$ flint list --dir ./data
+city
+name
+$ flint del --dir ./data city
+$ flint get --dir ./data city
+flint: key not found
+$ flint compact --dir ./data
+$ flint get --dir ./data name
+ada
+
+Local server
+
+$ flint serve --dir ./data --addr 127.0.0.1:7379
+flint: listening on 127.0.0.1:7379
+
+$ nc 127.0.0.1 7379
+SET name ada
+OK
+GET name
+VALUE ada
+LIST
+KEYS name
+PING
+PONG
+DEL name
+OK
+GET name
+NOT_FOUND

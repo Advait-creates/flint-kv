@@ -28,7 +28,9 @@ Compaction copies the newest live value of each key into a new data file and ski
                  +---------------------------+
 
 Compaction rewrites the log with only the newest live value
-for each key, then rebuilds the index.
+for each key, writes a hint file, and rebuilds the index.
+The next open reads the hint. If the hint is missing or bad,
+open scans the log instead.
 ```
 
 ## Record layout
@@ -143,6 +145,8 @@ A missing key makes `get` print `flint: key not found` and exit 1. A bad invocat
 
 A key that starts with a dash needs `--` before it (`flint get --dir ./data -- -name`), so the flag parser leaves it alone.
 
+[docs/cli-demo.txt](docs/cli-demo.txt) is a transcript of a short session. A screenshot or GIF is not in the repo.
+
 ## Local server
 
 `flint serve` keeps the directory open and answers a line protocol on TCP. The server is a local dev server, not internet-facing. It has no auth and no TLS. It binds to `127.0.0.1:7379` unless `--addr` is set, and it refuses a listen address that is not a loopback host.
@@ -185,6 +189,14 @@ COMPACT
 OK
 ```
 
+## Non-goals
+
+flint-kv is one process and one directory. It does not do replication, Raft, or SQL. It does not encrypt data at rest. `flint serve` is a local development server: it has no authentication and no TLS, and it refuses any listen address that is not loopback.
+
+## Benchmarks
+
+`make bench` measures Put with fsync off and with fsync on, Get, Compact, and the time to open a compacted log again. Open is timed with the hint file and with a full scan, at a few log sizes. The command rewrites [docs/bench.md](docs/bench.md). The copy in the repo is one run on one machine. Run the target again for numbers from the machine you have. The benchmark code is `internal/store/bench_test.go`.
+
 ## Build locally
 
 Install Go 1.22 or newer. From the repo root:
@@ -194,12 +206,22 @@ go build -o flint ./cmd/flint
 ./flint --help
 ```
 
-Other checks:
+Checks:
 
 ```
 make test
 make vet
 make fmt
+make bench
 ```
 
-`make fmt` rewrites Go files in place. CI fails if `gofmt -l .` is not empty, and it also runs `go vet` and `go test ./...`.
+`make test` runs `go test ./...`. `make fmt` rewrites Go files in place. `make bench` runs the store benchmarks and rewrites [docs/bench.md](docs/bench.md).
+
+The module has no dependencies outside the standard library. Tests and benchmarks do not open network connections. To keep the toolchain from dialing out:
+
+```
+GOPROXY=off make test
+GOPROXY=off make bench
+```
+
+CI runs `gofmt -l`, `go vet`, `go test ./...`, and `go test -race ./...` on Ubuntu with Go 1.22. It does not run the benchmarks. Those checks do not download modules.
