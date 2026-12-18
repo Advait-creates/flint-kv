@@ -3,7 +3,7 @@
 // A directory holds an append-only log. Open replays that log into an
 // in-memory index. The index maps each live key to the file, offset, and
 // size of its latest record. Put and Delete append one record and update
-// the index. Get reads that one record back.
+// the index. Get reads that one record back. Keys lists the live keys.
 //
 // Compact rewrites live keys into a new data file and drops overwritten
 // values and tombstones. It writes a hint file so the next Open can rebuild
@@ -203,6 +203,27 @@ func (db *DB) Get(key []byte) ([]byte, error) {
 	return rec.Value, nil
 }
 
+// Keys returns the live keys in sorted order.
+// The slices are copies owned by the caller. An empty store returns
+// an empty slice, not nil. A closed database returns ErrClosed.
+func (db *DB) Keys() ([][]byte, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return nil, ErrClosed
+	}
+	names := make([]string, 0, len(db.index))
+	for k := range db.index {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	keys := make([][]byte, len(names))
+	for i, k := range names {
+		keys[i] = []byte(k)
+	}
+	return keys, nil
+}
+
 // Delete appends a tombstone and drops key from the index.
 // Deleting a key that is already absent does not write a record.
 // An empty key is rejected.
@@ -226,7 +247,7 @@ func (db *DB) Delete(key []byte) error {
 }
 
 // Close flushes and closes the database.
-// Further Put, Get, Delete, and Compact calls return ErrClosed.
+// Further Put, Get, Delete, Keys, and Compact calls return ErrClosed.
 // Close is safe to call more than once.
 func (db *DB) Close() error {
 	db.mu.Lock()
